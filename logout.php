@@ -1,0 +1,1 @@
+<?php require __DIR__.'/lib/bootstrap.php';start_session();if($_SERVER['REQUEST_METHOD']!=='POST'){http_response_code(405);exit;}csrf();$_SESSION=[];session_destroy();header('Location: '.panel_path('/login.php'));

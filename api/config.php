@@ -1,0 +1,1 @@
+<?php require dirname(__DIR__).'/lib/bootstrap.php';rate_limit('config',180,60);require_once ROOT.'/lib/music.php';$c=music_public_config(settings());foreach(array_keys($c) as $key)if(strpos($key,'trial_')===0)unset($c[$key]);if(($c['maintenance']??'0')==='1')json_response('Painel em manutenção. Tente novamente em instantes.',false,503);json_response($c);

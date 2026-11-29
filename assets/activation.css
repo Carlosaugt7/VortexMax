@@ -1,0 +1,38 @@
+@charset "UTF-8";
+
+/* Public activation shares the admin palette and supplied body artwork. */
+.activation-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  margin: 0;
+  padding: 32px 20px;
+}
+.activation-page .activation-card {
+  width: 100%;
+  max-width: 520px;
+  min-width: 0;
+  margin: 0;
+  padding: 32px;
+  border: 1px solid #4978b5;
+  border-top: 3px solid #879bff;
+  border-radius: 20px;
+  background: #0e1933f2;
+  box-shadow: var(--shadow);
+}
+.activation-logo { display: block; width: 250px; max-width: 100%; height: auto; margin: 0 auto 28px; object-fit: contain; }
+.activation-card h1 { font-size: 28px; line-height: 1.25; }
+.activation-card p { line-height: 1.65; overflow-wrap: anywhere; }
+.activation-card input { width: 100%; min-width: 0; }
+.activation-card button { width: 100%; margin-top: 8px; }
+.activation-card form { margin-top: 24px; }
+@media (max-width: 700px) {
+  .activation-page { padding: 24px 16px; }
+  .activation-page .activation-card { padding: 26px 22px; }
+  .activation-card h1 { font-size: 25px; }
+}
+@media (forced-colors: active) {
+  .activation-page .activation-card { border-color: CanvasText; }
+}

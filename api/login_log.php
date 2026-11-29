@@ -1,0 +1,1 @@
+<?php require dirname(__DIR__).'/lib/bootstrap.php';$d=post_json();$device=device_auth();rate_limit('login_log',60,60);$event=$d['event']??'';if(!in_array($event,['login_success','login_failed','logout','playback_error'],true))json_response('Evento inválido.',false,422);audit($event,$device['device_id']);json_response(['recorded'=>true]);

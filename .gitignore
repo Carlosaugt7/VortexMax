@@ -1,0 +1,12 @@
+# Dados locais, sessões, banco, chaves e uploads não devem ser versionados
+private/*.sqlite*
+private/*.key
+private/installed.lock
+private/database.php
+private/deployment.php
+private/sessions/
+uploads/*
+api/error_log
+*.log
+.DS_Store
+Thumbs.db

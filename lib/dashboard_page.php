@@ -1,0 +1,6 @@
+<?php
+echo '<section class="grid dashboard-metrics">';
+foreach(['Servidores'=>'SELECT COUNT(*) FROM servers WHERE active=1','Usuários'=>'SELECT COUNT(*) FROM users','Dispositivos'=>'SELECT COUNT(*) FROM devices','Ativos nos últimos 5 minutos'=>'SELECT COUNT(*) FROM devices WHERE blocked=0 AND last_seen>='.((int)time()-300)] as $label=>$sql){echo '<article class="panel"><p>'.h($label).'</p><h2>'.h(execute($sql)->fetchColumn()).'</h2></article>';}
+echo '</section><section class="panel"><h2>Dispositivos recentes</h2><p class="muted">A atividade é calculada pela última comunicação com o painel; não representa reprodução simultânea.</p><div class="table-wrap"><table><thead><tr><th>Cliente</th><th>Aparelho</th><th>Versão</th><th>Última atividade</th></tr></thead><tbody>';
+foreach(execute('SELECT d.model,d.app_version,d.last_seen,d.blocked,u.display_name,u.username FROM devices d LEFT JOIN users u ON u.id=d.user_id ORDER BY d.last_seen DESC LIMIT 30')->fetchAll() as $row){echo '<tr><td>'.h($row['display_name']?:$row['username']?:'Sem conta vinculada').'</td><td>'.h($row['model']).'</td><td>'.h($row['app_version']).'</td><td>'.date('d/m/Y H:i',$row['last_seen']).'</td></tr>';}
+echo '</tbody></table></div></section>';

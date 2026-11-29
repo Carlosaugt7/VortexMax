@@ -1,0 +1,6 @@
+.git
+.gitignore
+private/
+uploads/
+api/error_log
+README.md
