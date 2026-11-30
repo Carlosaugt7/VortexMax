@@ -26,7 +26,9 @@ function manual_visible_sql():string {
 }
 function manual_user(int $id):array {
  $r=execute('SELECT u.* FROM users u WHERE u.id=? AND '.manual_visible_sql(),[$id])->fetch();
- if(!$r)throw new InvalidArgumentException('Usuário não encontrado.');return $r;
+ if(!$r)throw new InvalidArgumentException('Usuário não encontrado.');
+ if(function_exists('can_manage_client')&&!can_manage_client($id))throw new InvalidArgumentException('Sem permissão para acessar este cliente.');
+ return $r;
 }
 function manual_save(int $id,array $input):void {
  $old=manual_user($id);$username=trim((string)($input['username']??''));$name=trim((string)($input['display_name']??''));$server=(int)($input['server_id']??0);$pass=(string)($input['password']??'');
@@ -34,6 +36,12 @@ function manual_save(int $id,array $input):void {
  if(!execute('SELECT id FROM servers WHERE id=? AND active=1',[$server])->fetchColumn())throw new InvalidArgumentException('Selecione um servidor ativo.');
  if($username!==$old['username']&&$pass==='')throw new InvalidArgumentException('Ao mudar o usuário, informe a senha correspondente no provedor.');
  $payload=$pass!==''?trial_seal(['password'=>$pass],'manual:'.$id):null;
+ $planName=trim((string)($input['plan_name']??'Mensal'));
+ $price=max(0.0,(float)str_replace(',','.',(string)($input['monthly_price']??'0')));
+ $whatsapp=preg_replace('/\D+/','',(string)($input['whatsapp']??''));
+ $autoBlock=isset($input['auto_block'])?1:0;
+ $expInput=trim((string)($input['expires_date']??''));
+ $expiresAt=$expInput!==''?(int)strtotime($expInput.' 23:59:59'):0;
  db()->beginTransaction();try{
   if($old['username']!==$username||(int)$old['server_id']!==$server)execute('INSERT OR IGNORE INTO manual_revoked(username,server_id) VALUES(?,?)',[$old['username'],$old['server_id']]);
   execute('UPDATE users SET username=?,display_name=?,server_id=?,blocked=? WHERE id=?',[$username,$name,$server,isset($input['blocked'])?1:0,$id]);
@@ -41,6 +49,16 @@ function manual_save(int $id,array $input):void {
   execute('INSERT OR IGNORE INTO manual_access(user_id) VALUES(?)',[$id]);
   if($payload!==null)execute('UPDATE manual_access SET password_payload=? WHERE user_id=?',[$payload,$id]);
   if(function_exists('profile_store')&&$pass!=='')profile_store($id,$server,$username,$pass);
+  if(function_exists('reseller_schema')){
+   reseller_schema();
+   $bill=execute('SELECT user_id FROM client_billing WHERE user_id=?',[$id])->fetchColumn();
+   if($bill){
+    execute('UPDATE client_billing SET plan_name=?,monthly_price=?,whatsapp=?,expires_at=?,auto_block=?,updated_at=? WHERE user_id=?',[$planName?:'Mensal',$price,$whatsapp,$expiresAt,$autoBlock,time(),$id]);
+   }else{
+    $rid=function_exists('auth_reseller_id')?auth_reseller_id():null;
+    execute('INSERT INTO client_billing(user_id,reseller_id,plan_name,monthly_price,whatsapp,expires_at,auto_block,updated_at) VALUES(?,?,?,?,?,?,?,?)',[$id,$rid,$planName?:'Mensal',$price,$whatsapp,$expiresAt,$autoBlock,time()]);
+   }
+  }
   audit('manual_user_saved',(string)$id);db()->commit();
  }catch(Throwable $e){if(db()->inTransaction())db()->rollBack();throw $e;}
 }

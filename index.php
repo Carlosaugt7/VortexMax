@@ -9,24 +9,34 @@ require_once __DIR__.'/lib/trials.php';trial_schema();
 require_once __DIR__.'/lib/music.php';
 require_once __DIR__.'/lib/manual_users.php';manual_schema();
 require_once __DIR__.'/lib/server_profiles.php';profiles_schema();
-$pages=['sports'=>'Futebol','music'=>'Música','dashboard'=>'Visão geral','profiles'=>'Perfis e servidores','users'=>'Usuários','connection'=>'Conexão do app','activations'=>'Ativações M3U','trials'=>'Teste automático','appearance'=>'Aparência','support'=>'Suporte','servers'=>'Servidores / DNS','profile'=>'Minha conta'];
+require_once __DIR__.'/lib/resellers.php';reseller_schema();
+$pages=['sports'=>'Futebol','music'=>'Música','dashboard'=>'Visão geral','profiles'=>'Perfis e servidores','users'=>'Clientes','finance'=>'Financeiro','resellers'=>'Revendas','backup'=>'Backup e Logs','connection'=>'Conexão do app','activations'=>'Ativações M3U','trials'=>'Teste automático','appearance'=>'Aparência','support'=>'Suporte','servers'=>'Servidores / DNS','profile'=>'Minha conta'];
 $page=(string)($_GET['page']??'users');
 if($page==='dashboard'){$page='users';$_GET['page']='users';}
 if($page==='profiles'){$page='users';$_GET['page']='users';$_GET['accounts']='1';}
 if(!isset($pages[$page])){http_response_code(404);exit('Esta área não faz parte deste painel.');}
+$adminOnlyPages=['sports','music','servers','trials','appearance','support','connection','backup'];
+if(in_array($page,$adminOnlyPages,true))require_admin_only();
+if($page==='resellers')require_reseller_manager();
 if($_SERVER['REQUEST_METHOD']==='POST'){
  csrf();$action=(string)($_POST['action']??'');$id=(int)($_POST['id']??0);
- $actions=['sports'=>['sports_save'],'music'=>['music_save'],'dashboard'=>[],'profiles'=>['profile_link','profile_toggle'],'users'=>['user_save','user_delete','profile_link','profile_toggle'],'connection'=>[],'activations'=>['activation_save','activation_delete'],'trials'=>['trial_config','trial_delete'],'appearance'=>['settings_save','features_save','upload','asset_reset','intro_save'],'support'=>['support_save'],'servers'=>['server_save','server_delete','server_restore','server_probe'],'profile'=>['profile_save']];
+ $actions=['sports'=>['sports_save'],'music'=>['music_save'],'dashboard'=>[],'profiles'=>['profile_link','profile_toggle'],'users'=>['user_save','user_delete','client_create','client_renew','profile_link','profile_toggle'],'finance'=>['client_renew'],'resellers'=>['reseller_save','reseller_recharge'],'backup'=>[],'connection'=>[],'activations'=>['activation_save','activation_delete'],'trials'=>['trial_config','trial_delete'],'appearance'=>['settings_save','features_save','upload','asset_reset','intro_save'],'support'=>['support_save'],'servers'=>['server_save','server_delete','server_restore','server_probe'],'profile'=>['profile_save']];
  if(!in_array($action,$actions[$page],true)){http_response_code(400);exit('Operação inválida para esta página.');}
  try{
   if($action==='sports_save'){sports_save($_POST);
   }elseif($action==='music_save'){music_save($_POST);
+  }elseif($action==='reseller_save'){reseller_create_or_update($id,$_POST);
+  }elseif($action==='reseller_recharge'){reseller_recharge($id,(int)($_POST['amount']??0),trim((string)($_POST['note']??'')));
+  }elseif($action==='client_create'){client_create_from_panel($_POST);
+  }elseif($action==='client_renew'){client_renew($id,(int)($_POST['months']??1));
   }elseif($action==='profile_link'){
+   require_admin_only();
    $owner=manual_user((int)($_POST['user_id']??0));$sid=(int)($_POST['server_id']??0);$provider=execute('SELECT * FROM servers WHERE id=? AND active=1',[$sid])->fetch();$login=trim((string)($_POST['provider_username']??''));$secret=(string)($_POST['provider_password']??'');
    if($provider&&trim((string)($_POST['m3u_url']??''))!==''){[$login,$secret]=profile_playlist_credentials((string)$_POST['m3u_url'],$provider['url']);}
    if(!$provider||$login===''||$secret===''||strlen($login)>120||strlen($secret)>200)throw new InvalidArgumentException('Selecione o servidor e informe usuário e senha. A validação será feita pelo aplicativo.');
    profile_store((int)$owner['id'],$sid,$login,$secret);audit('profile_linked',$owner['id'].':'.$sid);
   }elseif($action==='profile_toggle'){
+   require_admin_only();
    $owner=manual_user((int)($_POST['user_id']??0));$sid=(int)($_POST['server_id']??0);execute('UPDATE user_servers SET enabled=1-enabled WHERE user_id=? AND server_id=?',[$owner['id'],$sid]);audit('profile_toggled',$owner['id'].':'.$sid);
   }elseif($action==='user_save'){manual_save($id,$_POST);
   }elseif($action==='user_delete'){manual_remove($id);
@@ -49,12 +59,21 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
   }elseif($action==='server_restore'){execute('UPDATE server_visibility SET archived=0 WHERE server_id=?',[$id]);audit('server_restored',(string)$id);
 
   }elseif($action==='profile_save'){
-   rate_limit('profile_update',8,900);$me=execute('SELECT * FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch();
-   if(!$me||!password_verify((string)($_POST['current_password']??''),$me['password_hash']))throw new InvalidArgumentException('Senha atual incorreta.');
-   $username=trim((string)($_POST['username']??''));if(!preg_match('/^[A-Za-z0-9_.@-]{3,100}$/',$username))throw new InvalidArgumentException('O usuário deve ter de 3 a 100 caracteres: letras, números, ponto, @, hífen ou sublinhado.');
-   $password=(string)($_POST['new_password']??'');$hash=$me['password_hash'];
-   if($password!==''){if(strlen($password)<10||strlen($password)>72)throw new InvalidArgumentException('A nova senha deve ter de 10 a 72 caracteres.');if(!hash_equals($password,(string)($_POST['confirm_password']??'')))throw new InvalidArgumentException('A confirmação da senha não confere.');$hash=password_hash($password,PASSWORD_DEFAULT);}
-   execute('UPDATE admins SET username=?,password_hash=? WHERE id=?',[$username,$hash,$me['id']]);session_regenerate_id(true);$_SESSION['auth_stamp']=hash('sha256',$hash);$_SESSION['csrf']=bin2hex(random_bytes(32));audit('admin_profile_updated','Administrador');
+   rate_limit('profile_update',8,900);
+   if(auth_is_admin()){
+    $me=execute('SELECT * FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch();
+    if(!$me||!password_verify((string)($_POST['current_password']??''),$me['password_hash']))throw new InvalidArgumentException('Senha atual incorreta.');
+    $username=trim((string)($_POST['username']??''));if(!preg_match('/^[A-Za-z0-9_.@-]{3,100}$/',$username))throw new InvalidArgumentException('O usuário deve ter de 3 a 100 caracteres: letras, números, ponto, @, hífen ou sublinhado.');
+    $password=(string)($_POST['new_password']??'');$hash=$me['password_hash'];
+    if($password!==''){if(strlen($password)<10||strlen($password)>72)throw new InvalidArgumentException('A nova senha deve ter de 10 a 72 caracteres.');if(!hash_equals($password,(string)($_POST['confirm_password']??'')))throw new InvalidArgumentException('A confirmação da senha não confere.');$hash=password_hash($password,PASSWORD_DEFAULT);}
+    execute('UPDATE admins SET username=?,password_hash=? WHERE id=?',[$username,$hash,$me['id']]);session_regenerate_id(true);$_SESSION['auth_stamp']=hash('sha256',$hash);$_SESSION['csrf']=bin2hex(random_bytes(32));audit('admin_profile_updated','Administrador');
+   }else{
+    $me=auth_current_reseller();
+    if(!$me||!password_verify((string)($_POST['current_password']??''),$me['password_hash']))throw new InvalidArgumentException('Senha atual incorreta.');
+    $password=(string)($_POST['new_password']??'');$hash=$me['password_hash'];
+    if($password!==''){if(strlen($password)<6||strlen($password)>72)throw new InvalidArgumentException('A nova senha deve ter de 6 a 72 caracteres.');if(!hash_equals($password,(string)($_POST['confirm_password']??'')))throw new InvalidArgumentException('A confirmação da senha não confere.');$hash=password_hash($password,PASSWORD_DEFAULT);}
+    execute('UPDATE resellers SET password_hash=? WHERE id=?',[$hash,(int)$me['id']]);session_regenerate_id(true);$_SESSION['auth_stamp']=hash('sha256',$hash);$_SESSION['csrf']=bin2hex(random_bytes(32));audit('reseller_profile_updated',$me['username']);
+   }
   }elseif($action==='support_save'){
    $phone=support_phone((string)($_POST['support_phone']??''));$name=trim((string)($_POST['support_name']??''));$text=trim((string)($_POST['support_text']??''));$telegram=ltrim(trim((string)($_POST['support_telegram_user']??'')),'@');
    if($name===''||mb_strlen($name)>120||mb_strlen($text)>2000)throw new InvalidArgumentException('Informe o nome do suporte (até 120 caracteres) e uma mensagem de até 2.000 caracteres.');
@@ -96,9 +115,32 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
  header('Location: '.panel_path('/?page='.rawurlencode($page).(in_array($action,['profile_link','profile_toggle'],true)?'&accounts=1':'')));exit;
 }
 if($page==='connection'&&isset($_GET['download'])){if(!panel_https()){http_response_code(400);exit('Configure HTTPS antes de gerar a conexão.');}header('Content-Type: application/json');header('Content-Disposition: attachment; filename="connection.json"');header('Cache-Control: no-store');echo json_encode(['token'=>connection_token()],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);exit;}
+if($page==='backup'&&isset($_GET['download_db'])){
+ require_admin_only();
+ db()->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+ $dbFile=ROOT.'/private/maxplay.sqlite';
+ if(!is_file($dbFile)){http_response_code(404);exit('Banco não encontrado.');}
+ header('Content-Type: application/octet-stream');
+ header('Content-Disposition: attachment; filename="vortex-backup-'.date('Ymd-His').'.sqlite"');
+ header('Content-Length: '.filesize($dbFile));
+ readfile($dbFile);exit;
+}
+if($page==='backup'&&isset($_GET['export_csv'])){
+ require_admin_only();
+ header('Content-Type: text/csv; charset=utf-8');
+ header('Content-Disposition: attachment; filename="vortex-clientes-'.date('Ymd-His').'.csv"');
+ echo "\xEF\xBB\xBF";
+ $out=fopen('php://output','w');
+ fputcsv($out,['Nome','Usuario','Servidor','Plano','Valor','WhatsApp','Vencimento','Status','Revenda'],';');
+ $csvRows=execute('SELECT u.display_name,u.username,s.name AS server_name,cb.plan_name,cb.monthly_price,cb.whatsapp,cb.expires_at,u.blocked,u.status,r.username AS reseller_name FROM users u LEFT JOIN servers s ON s.id=u.server_id LEFT JOIN client_billing cb ON cb.user_id=u.id LEFT JOIN resellers r ON r.id=cb.reseller_id WHERE '.manual_visible_sql().' ORDER BY u.id DESC')->fetchAll();
+ foreach($csvRows as $cr){
+  fputcsv($out,[$cr['display_name'],$cr['username'],$cr['server_name']?:'',$cr['plan_name']?:'Mensal',number_format((float)($cr['monthly_price']??0),2,',','.'),$cr['whatsapp']?:'',(int)($cr['expires_at']??0)>0?date('d/m/Y',(int)$cr['expires_at']):'',$cr['blocked']?'Bloqueado':($cr['status']?:'Ativo'),$cr['reseller_name']?:'Admin'],';');
+ }
+ fclose($out);exit;
+}
 $s=settings();page_start($pages[$page]);
 function action_form(string $action,int $id,string $label,string $class='quiet'):void{echo '<form method="post">'.csrf_field().'<input type="hidden" name="action" value="'.h($action).'"><input type="hidden" name="id" value="'.$id.'"><button class="'.h($class).'">'.h($label).'</button></form>';}
-if($page==='sports'){require __DIR__.'/lib/sports_page.php';}elseif($page==='music'){require __DIR__.'/lib/music_page.php';}elseif($page==='dashboard'){require __DIR__.'/lib/dashboard_page.php';}elseif($page==='profiles'){require __DIR__.'/lib/server_profiles_page.php';}elseif($page==='users'){require __DIR__.'/lib/manual_users_page.php';if(isset($_GET['accounts']))require __DIR__.'/lib/server_profiles_page.php';}elseif($page==='connection'){echo '<section class="panel"><h2>Conectar o VORTEX TV</h2><p>Endereço desta instalação: <code>'.h(rtrim(brand_asset_url('/'),'/')).'</code></p><p>Use o arquivo connection.json em app/src/main/assets/connection.json antes de compilar o aplicativo para este painel.</p>';if(panel_https()){
+if($page==='sports'){require __DIR__.'/lib/sports_page.php';}elseif($page==='music'){require __DIR__.'/lib/music_page.php';}elseif($page==='resellers'){require __DIR__.'/lib/resellers_page.php';}elseif($page==='finance'){require __DIR__.'/lib/finance_page.php';}elseif($page==='backup'){require __DIR__.'/lib/backup_page.php';}elseif($page==='dashboard'){require __DIR__.'/lib/dashboard_page.php';}elseif($page==='profiles'){require __DIR__.'/lib/server_profiles_page.php';}elseif($page==='users'){require __DIR__.'/lib/manual_users_page.php';if(auth_is_admin()&&isset($_GET['accounts']))require __DIR__.'/lib/server_profiles_page.php';}elseif($page==='connection'){echo '<section class="panel"><h2>Conectar o VORTEX TV</h2><p>Endereço desta instalação: <code>'.h(rtrim(brand_asset_url('/'),'/')).'</code></p><p>Use o arquivo connection.json em app/src/main/assets/connection.json antes de compilar o aplicativo para este painel.</p>';if(panel_https()){
  $connectionCode=json_encode(['token'=>connection_token()],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
  echo '<div class="connection-actions"><button type="button" class="quiet" id="connection-toggle" aria-expanded="false" aria-controls="connection-code">Mostrar código</button><button type="button" id="connection-copy">Copiar código</button><a class="button quiet" href="'.h(panel_path('/?page=connection&download=1')).'">Baixar connection.json</a></div><textarea id="connection-code" class="connection-code" rows="6" readonly hidden spellcheck="false" aria-label="Código do arquivo connection.json">'.h($connectionCode).'</textarea><p id="connection-feedback" class="muted" role="status" aria-live="polite"></p>';
  }else echo '<p>Ative HTTPS no domínio para gerar o arquivo de conexão.</p>';echo '</section>';}elseif($page==='servers'){
@@ -134,8 +176,10 @@ if($page==='sports'){require __DIR__.'/lib/sports_page.php';}elseif($page==='mus
  echo '<section class="panel"><p class="eyebrow">ATIVAÇÃO AUTOMÁTICA</p><h2>Gerar teste grátis</h2><p class="muted">Configure o chatbot Sigma e a DNS. O botão do aplicativo cria um teste por aparelho e abre o catálogo automaticamente. Repetir a solicitação recupera o mesmo teste enquanto ele estiver válido. Liberar novamente permite um novo teste e mantém o registro anterior no histórico.</p><form method="post">'.csrf_field().'<input type="hidden" name="action" value="trial_config">';field('URL do chatbot Sigma','trial_sigma_url',$s['trial_sigma_url']??'','url');trial_server_field($s);echo '<button>Salvar configuração</button></form><p class="muted">Endpoint do aplicativo: <code>'.h(brand_asset_url('/api/trial.php')).'</code></p></section>';
  echo '<section class="panel"><h2>Testes registrados ('.h(count($trialRows)).')</h2><div class="table-wrap"><table><thead><tr><th>ID do dispositivo</th><th>Usuário</th><th>Status</th><th>Validade</th><th>Solicitações</th><th>Criado</th><th>Ações</th></tr></thead><tbody>';foreach($trialRows as $r){echo '<tr><td><strong>'.h($r['friendly_id']).'</strong></td><td>'.h($r['username']).'</td><td>'.h(($r['status']==='active'&&$r['expires_at']>0&&$r['expires_at']<=time())?'Vencido':(['pending'=>'Preparando','active'=>'Ativo','error'=>'Falha — verificar integração'][$r['status']]??$r['status'])).'</td><td>'.($r['expires_at']?date('d/m/Y H:i',(int)$r['expires_at']):'—').'</td><td>'.(int)$r['request_count'].'</td><td>'.date('d/m/Y H:i',(int)$r['created_at']).'</td><td>';action_form('trial_delete',(int)$r['id'],'Liberar novamente','danger');echo '</td></tr>';}echo '</tbody></table></div>'.(!$trialRows?'<div class="empty">Nenhum teste solicitado ainda.</div>':'').'</section>';
 }elseif($page==='profile'){
- $me=execute('SELECT username FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch();
- echo '<section class="panel profile-card"><p class="eyebrow">ACESSO ADMINISTRATIVO</p><h2>Seu perfil</h2><p class="muted">Atualize seu usuário e sua senha. Deixe a nova senha vazia para manter a atual.</p><form method="post">'.csrf_field().'<input type="hidden" name="action" value="profile_save"><div class="grid">';field('Usuário do administrador','username',$me['username']);echo '<label>Senha atual<input type="password" name="current_password" autocomplete="current-password" required maxlength="256"></label>';field('Nova senha (mínimo de 10 caracteres)','new_password','','password');field('Confirmar nova senha','confirm_password','','password');echo '</div><p class="muted">A senha atual é armazenada de forma protegida e não é exibida.</p><button>Salvar perfil</button></form></section>';
+ $me=auth_is_admin()?execute('SELECT username FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch():auth_current_reseller();
+ echo '<section class="panel profile-card"><p class="eyebrow">ACESSO AO PAINEL</p><h2>Seu perfil</h2><p class="muted">Atualize sua senha. Deixe a nova senha vazia para manter a atual.</p><form method="post">'.csrf_field().'<input type="hidden" name="action" value="profile_save"><div class="grid">';
+ if(auth_is_admin()){field('Usuário do administrador','username',$me['username']);}else{echo '<label>Login da revenda<input value="'.h($me['username']??'').'" disabled></label>';}
+ echo '<label>Senha atual<input type="password" name="current_password" autocomplete="current-password" required maxlength="256"></label>';field('Nova senha','new_password','','password');field('Confirmar nova senha','confirm_password','','password');echo '</div><p class="muted">A senha atual é armazenada de forma protegida e não é exibida.</p><button>Salvar perfil</button></form></section>';
 }elseif($page==='support'){
  echo '<div class="support-grid"><section class="panel"><p class="eyebrow">ATENDIMENTO NO APLICATIVO</p><h2>Seu canal de suporte</h2><form method="post">'.csrf_field().'<input type="hidden" name="action" value="support_save">';field('Nome do suporte','support_name',$s['support_name']??'Suporte VORTEX TV');
  echo '<label>WhatsApp · código do país + DDD + número<input type="tel" name="support_phone" id="support-phone" autocomplete="tel" placeholder="+55 (DDD) número" maxlength="24" value="'.h($s['support_phone']??'').'"></label><p class="muted">Digite somente o telefone. O contato e o QR code são gerados automaticamente.</p>';

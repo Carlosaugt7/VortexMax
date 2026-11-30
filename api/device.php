@@ -5,6 +5,7 @@ require dirname(__DIR__).'/lib/bootstrap.php';$d=post_json();rate_limit('device'
 require dirname(__DIR__).'/lib/device_alias.php';
 
 require ROOT.'/lib/server_profiles.php';profiles_schema();
+require_once ROOT.'/lib/resellers.php';reseller_sync_expirations();
 
 $friendly=(string)($d['friendly_device_id']??'');if($friendly!==''&&!preg_match('/^[A-Z0-9]{7}$/D',$friendly))json_response('ID amigável inválido.',false,422);
 

@@ -53,17 +53,48 @@ function start_session():void{if(session_status()===PHP_SESSION_NONE){session_na
 function csrf_field():string{return '<input type="hidden" name="csrf" value="'.h($_SESSION['csrf']).'">';}
 function csrf():void{if(!hash_equals($_SESSION['csrf']??'',(string)($_POST['csrf']??''))){http_response_code(403);exit('Sessão inválida. Recarregue a página.');}}
 // Rejecting an admin request must preserve the independent public activation session and CSRF.
-function admin():void{start_session();if(empty($_SESSION['admin_id'])||time()-($_SESSION['last_seen']??0)>3600){unset($_SESSION['admin_id'],$_SESSION['auth_stamp'],$_SESSION['last_seen']);header('Location: '.panel_path('/login.php'));exit;}$row=execute('SELECT password_hash FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch();if(!$row||(isset($_SESSION['auth_stamp'])&&!hash_equals($_SESSION['auth_stamp'],hash('sha256',$row['password_hash'])))){unset($_SESSION['admin_id'],$_SESSION['auth_stamp'],$_SESSION['last_seen']);header('Location: '.panel_path('/login.php'));exit;}$_SESSION['auth_stamp']=hash('sha256',$row['password_hash']);$_SESSION['last_seen']=time();}
+function admin():void{
+ start_session();
+ $role=(string)($_SESSION['auth_role']??'admin');
+ $expired=time()-($_SESSION['last_seen']??0)>3600;
+ if($role==='admin'){
+  if(empty($_SESSION['admin_id'])||$expired){unset($_SESSION['admin_id'],$_SESSION['reseller_id'],$_SESSION['auth_role'],$_SESSION['auth_stamp'],$_SESSION['last_seen']);header('Location: '.panel_path('/login.php'));exit;}
+  $row=execute('SELECT password_hash FROM admins WHERE id=?',[(int)$_SESSION['admin_id']])->fetch();
+ }else{
+  require_once ROOT.'/lib/resellers.php';reseller_schema();
+  if(empty($_SESSION['reseller_id'])||$expired){unset($_SESSION['admin_id'],$_SESSION['reseller_id'],$_SESSION['auth_role'],$_SESSION['auth_stamp'],$_SESSION['last_seen']);header('Location: '.panel_path('/login.php'));exit;}
+  $row=execute('SELECT password_hash,active,role FROM resellers WHERE id=?',[(int)$_SESSION['reseller_id']])->fetch();
+  if($row&&!$row['active'])$row=false;
+  if($row)$_SESSION['auth_role']=(string)$row['role'];
+ }
+ if(!$row||(isset($_SESSION['auth_stamp'])&&!hash_equals($_SESSION['auth_stamp'],hash('sha256',$row['password_hash'])))){unset($_SESSION['admin_id'],$_SESSION['reseller_id'],$_SESSION['auth_role'],$_SESSION['auth_stamp'],$_SESSION['last_seen']);header('Location: '.panel_path('/login.php'));exit;}
+ $_SESSION['auth_stamp']=hash('sha256',$row['password_hash']);$_SESSION['last_seen']=time();
+}
 function post_json():array{if($_SERVER['REQUEST_METHOD']!=='POST')json_response('Método não permitido.',false,405);if((int)($_SERVER['CONTENT_LENGTH']??0)>16384)json_response('Requisição muito grande.',false,413);$data=json_decode(file_get_contents('php://input',false,null,0,16385),true);if(!is_array($data))json_response('JSON inválido.',false,400);return $data;}
 function normalize_server(string $url):string{$p=parse_url(trim($url));if(!$p||!in_array(strtolower($p['scheme']??''),['http','https'],true)||empty($p['host'])||isset($p['user'])||isset($p['pass'])||isset($p['query'])||isset($p['fragment']))throw new InvalidArgumentException('URL inválida. Use http://dominio:porta ou https://dominio.');$scheme=strtolower($p['scheme']);$port=$p['port']??null;if(($scheme==='http'&&$port===80)||($scheme==='https'&&$port===443))$port=null;return $scheme.'://'.strtolower($p['host']).($port?':'.$port:'').rtrim($p['path']??'','/');}
 function device_auth():array{$auth=$_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'';if(!preg_match('/^Bearer ([a-f0-9]{64})$/',$auth,$m))json_response('Autorização necessária.',false,401);$r=execute('SELECT * FROM devices WHERE token_hash=?',[hash('sha256',$m[1])])->fetch();if(!$r||$r['blocked'])json_response('Dispositivo não autorizado.',false,403);return $r;}
 function field(string $label,string $name,$value='',string $type='text'):void{echo '<label>'.h($label).'<input type="'.h($type).'" name="'.h($name).'" value="'.h($value).'" '.($type==='password'?'autocomplete="new-password"':'').' maxlength="2000"></label>';}
 function page_start(string $title):void {
  require_once ROOT.'/lib/customization.php';
- $nav=['users'=>'Usuários','servers'=>'Servidores / DNS','activations'=>'Ativações M3U','trials'=>'Teste automático','appearance'=>'Aparência','sports'=>'Futebol','support'=>'Suporte','connection'=>'Conexão do app'];
+ require_once ROOT.'/lib/resellers.php';
+ if(auth_is_admin()){
+  $nav=['users'=>'Clientes','finance'=>'Financeiro','resellers'=>'Revendas','servers'=>'Servidores / DNS','activations'=>'Ativações M3U','trials'=>'Teste automático','appearance'=>'Aparência','sports'=>'Futebol','support'=>'Suporte','connection'=>'Conexão do app','backup'=>'Backup e Logs'];
+  $roleTag='ADMINISTRAÇÃO';
+  $badge='';
+ }elseif(auth_is_master()){
+  $me=auth_current_reseller();
+  $nav=['users'=>'Clientes','finance'=>'Financeiro','resellers'=>'Sub-revendas','activations'=>'Ativações M3U'];
+  $roleTag='REVENDA MASTER · '.(int)($me['credits']??0).' CRÉDITOS';
+  $badge='<span class="badge">'.(int)($me['credits']??0).' créditos</span>';
+ }else{
+  $me=auth_current_reseller();
+  $nav=['users'=>'Clientes','finance'=>'Financeiro','activations'=>'Ativações M3U'];
+  $roleTag='REVENDA · '.(int)($me['credits']??0).' CRÉDITOS';
+  $badge='<span class="badge">'.(int)($me['credits']??0).' créditos</span>';
+ }
  echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.h($title).' · VORTEX TV</title><link rel="icon" type="image/png" href="'.h(panel_path('/assets/vortex-logo.png?v=vortex-20261124')).'"><link rel="stylesheet" href="'.h(panel_path('/assets/admin.css?v=vortex-20261124')).'"></head><body><aside><a class="brand" href="'.h(panel_path('/')).'"><img src="'.h(panel_brand_logo()).'" alt="VORTEX TV"></a><p class="eyebrow">SEU APLICATIVO</p><nav>';
- foreach($nav as $key=>$name)echo '<a class="'.(($_GET['page']??'appearance')===$key?'active':'').'" href="'.h(panel_path('/?page='.$key)).'">'.nav_icon($key).'<span>'.h($name).'</span>'.'</a>';
- echo '</nav><form action="'.h(panel_path('/logout.php')).'" method="post">'.csrf_field().'<button class="quiet">Sair com segurança</button></form><p class="muted">VORTEX TV · Canais, filmes e séries</p></aside><main><header><div><p class="eyebrow">VORTEX TV / ADMINISTRAÇÃO</p><h1>'.h($title).'</h1></div><a class="button quiet" href="'.h(panel_path('/?page=profile')).'">Minha conta</a></header>';
+ foreach($nav as $key=>$name)echo '<a class="'.(($_GET['page']??'users')===$key?'active':'').'" href="'.h(panel_path('/?page='.$key)).'">'.nav_icon($key).'<span>'.h($name).'</span>'.'</a>';
+ echo '</nav><form action="'.h(panel_path('/logout.php')).'" method="post">'.csrf_field().'<button class="quiet">Sair com segurança</button></form><p class="muted">VORTEX TV · Canais, filmes e séries</p></aside><main><header><div><p class="eyebrow">VORTEX TV / '.h($roleTag).'</p><h1>'.h($title).'</h1></div><div>'.$badge.' <a class="button quiet" href="'.h(panel_path('/?page=profile')).'">Minha conta</a></div></header>';
  if(isset($_SESSION['notice'])){echo '<div class="notice">'.h($_SESSION['notice']).'</div>';unset($_SESSION['notice']);}
 }
 function page_end():void{echo '<footer>SEU CONTEÚDO, <strong>SUA EXPERIÊNCIA</strong></footer></main><script src="'.h(panel_path('/assets/admin.js?v=accounts-20261114')).'" defer></script></body></html>';}
